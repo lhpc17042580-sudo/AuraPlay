@@ -22,12 +22,7 @@ jobs:
       - name: 3. 配置 Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: 4. 配置 Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: 5. 自动提取游戏文件与生成纯净安卓工程
+      - name: 4. 生成纯净安卓工程与提取游戏
         run: |
           python3 - << 'PYEOF'
           import os, glob, zipfile, json, base64, struct, zlib
@@ -336,13 +331,14 @@ jobs:
           }
           EOF
 
-      - name: 6. 编译纯净离线 APK
+      - name: 5. 编译纯净离线 APK
         run: |
           cd android_build
-          gradle assembleDebug --no-daemon
+          gradle wrapper --gradle-version 8.7 --no-daemon
+          ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/AuraPlay.apk
 
-      - name: 7. 打包输出下载链接
+      - name: 6. 打包输出下载链接
         uses: actions/upload-artifact@v4
         with:
           name: AuraPlay-APK
