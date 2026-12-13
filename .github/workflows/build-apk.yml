@@ -1,0 +1,350 @@
+name: Build AuraPlay Clean APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. 拉取仓库文件
+        uses: actions/checkout@v4
+
+      - name: 2. 配置 Java 17 环境
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 3. 配置 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 4. 配置 Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 5. 自动提取游戏文件与生成纯净安卓工程
+        run: |
+          python3 - << 'PYEOF'
+          import os, glob, zipfile, json, base64, struct, zlib
+
+          os.makedirs("android_build/app/src/main/assets", exist_ok=True)
+          os.makedirs("android_build/app/src/main/res/mipmap-xxxhdpi", exist_ok=True)
+          os.makedirs("android_build/app/src/main/java/com/auraplay/offline", exist_ok=True)
+
+          html_data = None
+          manifest_data = None
+
+          if os.path.exists("index.html"):
+              with open("index.html", "rb") as f:
+                  html_data = f.read()
+              print("已找到根目录 index.html")
+          else:
+              htmls = sorted(glob.glob("*.html"))
+              if htmls:
+                  with open(htmls[0], "rb") as f:
+                      html_data = f.read()
+                  print(f"已找到 HTML 文件: {htmls[0]}")
+
+          if os.path.exists("manifest.json"):
+              with open("manifest.json", "rb") as f:
+                  manifest_data = f.read()
+
+          if html_data is None:
+              for zpath in sorted(glob.glob("*.zip")):
+                  with zipfile.ZipFile(zpath, "r") as zf:
+                      names = zf.namelist()
+                      hname = next((n for n in names if n.endswith("index.html")), None) or next((n for n in names if n.endswith(".html")), None)
+                      if hname:
+                          html_data = zf.read(hname)
+                          print(f"已自动从 {zpath} 提取 {hname}")
+                      if manifest_data is None:
+                          mname = next((n for n in names if n.endswith("manifest.json")), None)
+                          if mname:
+                              manifest_data = zf.read(mname)
+                      if html_data:
+                          break
+
+          if not html_data:
+              raise SystemExit("错误：未在仓库根目录找到 index.html 或包含它的 .zip 文件！")
+
+          with open("android_build/app/src/main/assets/index.html", "wb") as f:
+              f.write(html_data)
+
+          icon_out = "android_build/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+          icon_done = False
+
+          if os.path.exists("icon.png"):
+              with open("icon.png", "rb") as src, open(icon_out, "wb") as dst:
+                  dst.write(src.read())
+              icon_done = True
+
+          if not icon_done and manifest_data:
+              try:
+                  m = json.loads(manifest_data.decode("utf-8", errors="ignore"))
+                  for ic in m.get("icons", []):
+                      src = ic.get("src", "")
+                      if src.startswith("data:image/png;base64,"):
+                          with open(icon_out, "wb") as dst:
+                              dst.write(base64.b64decode(src.split(",", 1)[1]))
+                          icon_done = True
+                          break
+              except Exception as e:
+                  print("跳过解析 manifest 图标:", e)
+
+          if not icon_done:
+              W, H = 192, 192
+              rows = []
+              for y in range(H):
+                  row = bytearray([0])
+                  for x in range(W):
+                      r = int(56 + (139 - 56) * (x + y) / (W + H))
+                      g = int(189 + (92 - 189) * (x + y) / (W + H))
+                      b = int(248 + (246 - 248) * (x + y) / (W + H))
+                      row.extend((r, g, b, 255))
+                  rows.append(bytes(row))
+              raw = b"".join(rows)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              png = (
+                  b"\x89PNG\r\n\x1a\n"
+                  + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0))
+                  + chunk(b"IDAT", zlib.compress(raw, 6))
+                  + chunk(b"IEND", b"")
+              )
+              with open(icon_out, "wb") as dst:
+                  dst.write(png)
+          PYEOF
+
+          cat << 'EOF' > android_build/settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AuraPlay"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > android_build/gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > android_build/build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > android_build/app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.auraplay.offline'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.auraplay.offline"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.2.1"
+              }
+
+              buildTypes {
+                  debug {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.11.0'
+          }
+          EOF
+
+          cat << 'EOF' > android_build/app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <application
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="AuraPlay"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android_build/app/src/main/java/com/auraplay/offline/MainActivity.java
+          package com.auraplay.offline;
+
+          import android.annotation.SuppressLint;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import androidx.webkit.WebViewAssetLoader;
+
+          public class MainActivity extends Activity {
+              private static final int FILE_CHOOSER_REQ = 1001;
+              private WebView webView;
+              private ValueCallback<Uri[]> fileCallback;
+              private long lastBackPress = 0;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getWindow().setStatusBarColor(Color.parseColor("#0b1120"));
+                  getWindow().setNavigationBarColor(Color.parseColor("#0b1120"));
+
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.parseColor("#0b1120"));
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setUseWideViewPort(true);
+                  settings.setLoadWithOverviewMode(true);
+                  settings.setSupportZoom(false);
+                  settings.setBuiltInZoomControls(false);
+                  settings.setDisplayZoomControls(false);
+
+                  final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                          .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                          .build();
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                          return assetLoader.shouldInterceptRequest(request.getUrl());
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                          if (fileCallback != null) {
+                              fileCallback.onReceiveValue(null);
+                          }
+                          fileCallback = filePathCallback;
+                          try {
+                              Intent intent = fileChooserParams.createIntent();
+                              startActivityForResult(intent, FILE_CHOOSER_REQ);
+                              return true;
+                          } catch (Exception e) {
+                              fileCallback = null;
+                              return false;
+                          }
+                      }
+                  });
+
+                  setContentView(webView);
+                  webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == FILE_CHOOSER_REQ && fileCallback != null) {
+                      Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                      fileCallback.onReceiveValue(results);
+                      fileCallback = null;
+                  }
+              }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                      return;
+                  }
+                  long now = System.currentTimeMillis();
+                  if (now - lastBackPress < 2000) {
+                      super.onBackPressed();
+                  } else {
+                      lastBackPress = now;
+                      Toast.makeText(this, "再按一次返回键退出 AuraPlay", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (webView != null) webView.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (webView != null) webView.onResume();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) webView.destroy();
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: 6. 编译纯净离线 APK
+        run: |
+          cd android_build
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/AuraPlay.apk
+
+      - name: 7. 打包输出下载链接
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraPlay-APK
+          path: android_build/app/build/outputs/apk/debug/AuraPlay.apk
+          retention-days: 30
