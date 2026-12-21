@@ -1,5 +1,5 @@
 /* AuraPlay 离线版 Service Worker —— 只用原生 API，零外链 */
-const CACHE_VERSION = 'v1.9.11';
+const CACHE_VERSION = 'v1.9.12';
 const CACHE_NAME = 'auraplay-' + CACHE_VERSION;
 const PRECACHE = ['./', './index.html', './manifest.json'];
 

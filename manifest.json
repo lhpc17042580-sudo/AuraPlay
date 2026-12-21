@@ -1,7 +1,7 @@
 {
   "name": "AuraPlay 离线街机",
   "short_name": "AuraPlay",
-  "description": "172 款小游戏 + 6 个工具箱，纯原生单页应用，零外链，可完全离线使用。",
+  "description": "141 款小游戏 + 6 个工具箱，纯原生单页应用，零外链，可完全离线使用。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "./index.html",
